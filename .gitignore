@@ -1,0 +1,16 @@
+.venv*/
+.env*
+__pycache__/
+*.py[cod]
+*.sqlite*
+*.db*
+*.sock
+*.log
+*.token
+session.json
+.local/
+.cache/
+*.png
+*.jpg
+*.webp
+*.mp4
