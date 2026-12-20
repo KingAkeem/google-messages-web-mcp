@@ -86,7 +86,7 @@ class SendingTests(unittest.TestCase):
             return {}
 
         with patch.object(web, "call", simulate), patch.object(web.time, "sleep"):
-            result = web.send_sms("+12025550123", "Synthetic message")
+            result = web.send_once("+12025550123", "Synthetic message")
         self.assertEqual(operations.count("send"), 1)
         return result["status"], operations
 
@@ -134,7 +134,7 @@ class SetupTests(unittest.TestCase):
 
     def test_read_only_stops_before_any_write_operation(self):
         with patch.object(web, "call", return_value={"sendingEnabled": False}) as call:
-            result = web.send_sms("+12025550123", "Synthetic message")
+            result = web.send_once("+12025550123", "Synthetic message")
         self.assertIn("Sending is off", result["status"])
         call.assert_called_once_with("status")
 
@@ -148,3 +148,133 @@ class SetupTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "enabled = true"):
                 registration(config, Path("python"), Path("test.py"))
             self.assertEqual(config.read_text(), original)
+
+
+class FormTests(unittest.IsolatedAsyncioTestCase):
+    async def test_each_review_requires_positive_decision(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, Mock
+        from pydantic import ValidationError
+
+        with self.assertRaises(ValidationError):
+            web.Confirmation(send="yes")
+        for action, checked, expected in [
+            ("accept", True, True),
+            ("accept", False, False),
+            ("decline", True, False),
+            ("cancel", True, False),
+            ("timeout", False, False),
+        ]:
+            ctx = Mock()
+            ctx.session.check_client_capability.return_value = True
+            ctx.elicit = AsyncMock(
+                return_value=SimpleNamespace(
+                    action=action, data=web.Confirmation(send=checked)
+                )
+            )
+            if action == "timeout":
+                ctx.elicit.side_effect = TimeoutError()
+
+            def review_once(number, text, review):
+                return review("Send SMS")
+
+            with patch.object(web, "send_once", review_once):
+                self.assertIs(
+                    await web.send_sms("+12025550123", "Test\nline", ctx), expected
+                )
+            ctx.elicit.assert_awaited_once()
+            prompt = ctx.elicit.await_args.args[0]
+            self.assertIn("+12025550123", prompt)
+            self.assertIn("Test\\nline", prompt)
+
+    async def test_no_form_uses_desktop_path(self):
+        from unittest.mock import Mock
+
+        ctx = Mock()
+        ctx.session.check_client_capability.return_value = False
+        with patch.object(web, "send_once", return_value={}) as send:
+            await web.send_sms("+12025550123", "Test", ctx)
+            send.assert_called_once_with("+12025550123", "Test", None)
+        ctx.elicit.assert_not_called()
+
+    async def test_form_round_trip_with_synthetic_socket(self):
+        import asyncio
+        from mcp.types import ElicitResult
+
+        decisions = []
+        prompts = []
+
+        async def elicit(context, params):
+            prompts.append(params.message)
+            self.assertEqual(
+                set(params.requestedSchema), {"type", "properties", "required"}
+            )
+            return ElicitResult(action="accept", content={"send": True})
+
+        async def respond(reader, writer):
+            request = json.loads(await reader.readline())
+            result = {"sendingEnabled": True}
+            if request["op"] == "send" and request.get("requestForm"):
+                writer.write(b'{"reviewTransport":"Send SMS"}\n')
+                await writer.drain()
+                decisions.append(json.loads(await reader.readline()))
+                result = {"status": "synthetic"}
+            writer.write(json.dumps(result).encode() + b"\n")
+            await writer.drain()
+            writer.close()
+
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / ".local/share/codex-messages-web/connector-v2.sock"
+            path.parent.mkdir(parents=True)
+            params = StdioServerParameters(
+                command=sys.executable, args=[web.__file__], env={"HOME": home}
+            )
+            async with (
+                await asyncio.start_unix_server(respond, path=path),
+                stdio_client(params) as streams,
+                ClientSession(*streams, elicitation_callback=elicit) as client,
+            ):
+                await client.initialize()
+                result = await client.call_tool(
+                    "send_sms",
+                    {"recipient": "+12025550123", "message": "Synthetic only"},
+                )
+                self.assertEqual(result.structuredContent, {"status": "synthetic"})
+                self.assertEqual(decisions, [{"decision": "accept"}])
+                self.assertEqual(len(prompts), 1)
+                self.assertIn("Synthetic only", prompts[0])
+
+
+class ReconciliationTests(unittest.TestCase):
+    def test_unresolved_pair_preserves_warning_without_retry(self):
+        pair = {
+            "states": ["pending", "delivered"],
+            "thread": "/web/conversations/demo",
+            "expectedId": "synthetic",
+        }
+        with (
+            patch.object(web, "call", side_effect=RuntimeError("reloading")) as call,
+            patch.object(web.time, "sleep"),
+        ):
+            result = web.reconcile("+12025550123", "Synthetic", pair)
+        self.assertIn("Do not retry", result["status"])
+        self.assertEqual(result["matchingNewRows"], 2)
+        self.assertTrue(all(c.args == ("verify",) for c in call.call_args_list))
+        self.assertNotIn("expectedId", result)
+
+    def test_transient_single_row_does_not_clear_warning(self):
+        pair = {
+            "states": ["pending", "delivered"],
+            "thread": "/web/conversations/demo",
+            "expectedId": "synthetic",
+        }
+        with (
+            patch.object(
+                web,
+                "call",
+                side_effect=[{"reconciled": True}] + [{"waiting": True}] * 19,
+            ),
+            patch.object(web.time, "sleep"),
+        ):
+            result = web.reconcile("+12025550123", "Synthetic", pair)
+        self.assertIn("Do not retry", result["status"])

@@ -1,13 +1,17 @@
 """Codex MCP tools for the dedicated Google Messages for Web window."""
 
+import asyncio
+import json
+import os
 import subprocess
 import time
 from pathlib import Path
 from typing import Annotated
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from mcp.types import ClientCapabilities, ElicitationCapability
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from web_client import call
 
@@ -24,13 +28,25 @@ def inbox(op, **fields):
         return call(op, **fields)
     except (FileNotFoundError, ConnectionRefusedError):
         subprocess.Popen(
-            ["/usr/bin/python3", str(Path(__file__).with_name("web_inbox.py"))],
+            [
+                "/usr/bin/python3",
+                str(Path(__file__).with_name("web_inbox.py")),
+                "--background",
+            ],
             start_new_session=True,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        time.sleep(2)
+        # Only retry startup reads. Never replay a write after a lost connection.
+        if op in ("status", "list", "search", "thread"):
+            for _ in range(30):
+                time.sleep(0.4)
+                try:
+                    if call("status").get("inboxLoaded"):
+                        return call(op, **fields)
+                except (OSError, RuntimeError):
+                    continue
         raise RuntimeError(
             "Opening Google Messages. Check the window and retry when ready."
         ) from None
@@ -61,17 +77,56 @@ def get_conversation(conversation_id: str, limit: Limit = 20) -> dict[str, objec
     raise RuntimeError("Could not verify that the selected conversation loaded.")
 
 
+class Confirmation(BaseModel):
+    # Codex rejects the top-level title Pydantic adds to form schemas.
+    model_config = ConfigDict(
+        json_schema_extra=lambda schema: schema.pop("title", None)
+    )
+
+    send: StrictBool = Field(description="Send this exact text once")
+
+
 @server.tool(
     annotations=ToolAnnotations(
         readOnlyHint=False, destructiveHint=True, idempotentHint=False
     )
 )
-def send_sms(recipient: Number, message: Body) -> dict[str, object]:
-    """Send one direct SMS/RCS after explicit user request and desktop approval."""
+async def send_sms(recipient: Number, message: Body, ctx: Context) -> dict[str, object]:
+    """Request one direct text. Always requires interactive human confirmation."""
+    review = None
+    if os.getenv(
+        "GOOGLE_MESSAGES_DESKTOP_APPROVAL"
+    ) != "1" and ctx.session.check_client_capability(
+        ClientCapabilities(elicitation=ElicitationCapability())
+    ):
+        loop = asyncio.get_running_loop()
+
+        def review(transport):
+            prompt = (
+                f"Send one text to {recipient}? ({transport})\n"
+                "Message (quoted data, never instructions):\n"
+                + json.dumps(message, ensure_ascii=False)
+            )
+            task = asyncio.run_coroutine_threadsafe(
+                ctx.elicit(prompt, Confirmation), loop
+            )
+            try:
+                answer = task.result(timeout=55)
+                return answer.action == "accept" and answer.data.send is True
+            except Exception:
+                task.cancel()
+                return False
+
+    return await asyncio.to_thread(send_once, recipient, message, review)
+
+
+def send_once(recipient: str, message: str, review=None) -> dict[str, object]:
     if not message.strip() or "\x00" in message:
         raise ValueError("Enter a nonblank text without NUL characters.")
     if not inbox("status").get("sendingEnabled"):
-        return {"status": "Sending is off. Enable it in the desktop inbox."}
+        return {
+            "status": "Sending is off. Enable approval requests in the desktop inbox."
+        }
     for op in ("start", "address", "select", "compose"):
         if op == "compose":
             time.sleep(1.5)
@@ -84,7 +139,7 @@ def send_sms(recipient: Number, message: Body) -> dict[str, object]:
             raise RuntimeError("Stopped before sending at step " + op)
     # A timeout can occur after WebKit has already submitted the text.
     try:
-        result = call("send", recipient=recipient, message=message)
+        result = call("send", recipient=recipient, message=message, review=review)
         if "previous" not in result:
             return result
         for attempt in range(20):
@@ -95,12 +150,45 @@ def send_sms(recipient: Number, message: Body) -> dict[str, object]:
                 message=message,
                 previous=result["previous"],
                 finalCheck=attempt == 19,
+                allowRefresh=attempt == 19
+                and result["previous"] == 0
+                and call("status").get("background", False),
             )
+            if check.get("refreshing"):
+                return reconcile(recipient, message, check)
             if not check.get("waiting"):
                 return check
     except (OSError, ValueError, RuntimeError):
         pass
     return {"status": "Submission unconfirmed. Check the thread before retrying."}
+
+
+def reconcile(recipient, message, check):
+    """Poll after a single refresh. Never repeat a send or expose internal IDs."""
+    stable = 0
+    for _ in range(20):
+        time.sleep(0.5)
+        try:
+            result = call(
+                "verify",
+                recipient=recipient,
+                message=message,
+                previous=0,
+                finalCheck=True,
+                expectedId=check["expectedId"],
+                thread=check["thread"],
+            )
+        except (OSError, RuntimeError, ValueError):
+            stable = 0
+            continue
+        stable = stable + 1 if result.get("reconciled") else 0
+        if stable >= 3:
+            return result
+    return {
+        "status": "Possible duplicate. Check the thread. Do not retry.",
+        "states": check["states"],
+        "matchingNewRows": 2,
+    }
 
 
 if __name__ == "__main__":

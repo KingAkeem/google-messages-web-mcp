@@ -4,6 +4,10 @@ import fcntl
 import json
 import os
 import re
+import shutil
+import socket
+import struct
+import sys
 import socketserver
 import threading
 import time
@@ -30,7 +34,14 @@ if (
         "The WebKit profile must be a private directory owned by this user."
     )
 lock = (profile / "lock").open("a")
-fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    if "--background" not in sys.argv:
+        from web_client import call
+
+        call("show")
+    raise SystemExit(0)
 endpoint = profile / "connector-v2.sock"
 endpoint.unlink(missing_ok=True)
 manager = WebKit2.WebsiteDataManager(
@@ -42,6 +53,13 @@ manager.get_cookie_manager().set_persistent_storage(
 )
 context = WebKit2.WebContext.new_with_website_data_manager(manager)
 view = WebKit2.WebView.new_with_context(context)
+# Offscreen GTK surfaces do not provide a GL context. Keep WebKit mapped
+# so it can process the single approved keyboard activation while hidden.
+view.get_settings().set_hardware_acceleration_policy(
+    WebKit2.HardwareAccelerationPolicy.NEVER
+)
+offscreen = Gtk.OffscreenWindow()
+offscreen.set_default_size(1120, 820)
 window = Gtk.Window(title="Google Messages • Codex inbox")
 window.set_default_size(1120, 820)
 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -49,7 +67,9 @@ toolbar = Gtk.Box(spacing=8)
 box.pack_start(toolbar, False, False, 6)
 box.pack_start(view, True, True, 0)
 window.add(box)
-sending = Gtk.CheckButton(label="Enable sending for this session")
+permission = profile / "allow-approval-requests"
+sending = Gtk.CheckButton(label="Allow send requests (approve each text)")
+sending.set_active(permission.is_file())
 toolbar.pack_end(sending, False, False, 8)
 generation = 0
 navigation = 0
@@ -58,6 +78,10 @@ navigation = 0
 def change_permission(*_):
     global generation
     generation += 1
+    if sending.get_active():
+        permission.touch(mode=0o600)
+    else:
+        permission.unlink(missing_ok=True)
 
 
 def change_page(*_):
@@ -123,7 +147,32 @@ check = Gtk.Button(label="Check inbox")
 check.connect("clicked", check_connection)
 toolbar.pack_start(check, False, False, 0)
 window.connect("destroy", lambda *_: Gtk.main_quit())
-window.show_all()
+
+
+def show_window(*_):
+    if box.get_parent() == offscreen:
+        offscreen.remove(box)
+        offscreen.hide()
+        window.add(box)
+    window.show_all()
+    window.present()
+    return False
+
+
+def run_background(*_):
+    window.hide()
+    window.remove(box)
+    offscreen.add(box)
+    offscreen.show_all()
+
+
+hide = Gtk.Button(label="Run in background")
+hide.connect("clicked", run_background)
+toolbar.pack_start(hide, False, False, 0)
+if "--background" in sys.argv:
+    run_background()
+else:
+    window.show_all()
 view.load_uri("https://messages.google.com/web/")
 
 
@@ -145,7 +194,7 @@ def activate_send_button(web):
 
 
 WRITE_OPS = {"start", "address", "select", "compose", "review", "send", "verify"}
-OPERATIONS = WRITE_OPS | {"status", "list", "search", "thread"}
+OPERATIONS = WRITE_OPS | {"status", "list", "search", "thread", "show"}
 
 
 def evaluate(request, approval=None):
@@ -186,6 +235,7 @@ def evaluate(request, approval=None):
                     activate_send_button(web)
             if operation == "status" and "error" not in result:
                 result["sendingEnabled"] = sending.get_active()
+                result["background"] = not window.get_visible()
         except (GLib.Error, ValueError, RuntimeError):
             result = {"error": "The Messages page changed. Check the inbox."}
         finally:
@@ -203,8 +253,9 @@ def evaluate(request, approval=None):
             return False
         started_navigation = navigation
         if operation == "send":
-            window.present()
             view.grab_focus()
+        if operation == "verify" and window.get_visible():
+            request["allowRefresh"] = False
         script = Path(__file__).with_name("inbox.js").read_text()
         code = (
             "JSON.stringify((request => {\n"
@@ -220,6 +271,44 @@ def evaluate(request, approval=None):
     done.wait(7)
     done.set()
     return result
+
+
+def codex_peer(conn):
+    """Restrict form reviews to this installed server launched directly by Codex."""
+    try:
+        pid, uid, _ = struct.unpack(
+            "3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        )
+        proc = Path("/proc") / str(pid)
+        args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+        parent = (proc / "status").read_text().split("PPid:")[1].split()[0]
+        host = Path("/proc") / parent / "exe"
+        return (
+            uid == os.getuid()
+            and len(args) == 2
+            and Path(os.fsdecode(args[1])).resolve()
+            == Path(__file__).resolve().with_name("messages_web.py")
+            and (proc / "exe").samefile(os.fsdecode(args[0]))
+            and any(
+                path and Path(path).is_file() and host.samefile(path)
+                for path in (Path.home() / ".local/bin/codex", shutil.which("codex"))
+            )
+        )
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def check_background():
+    from web_client import call
+
+    for _ in range(30):
+        time.sleep(0.5)
+        try:
+            if call("status").get("inboxLoaded"):
+                return
+        except (OSError, RuntimeError):
+            pass
+    GLib.idle_add(show_window)
 
 
 class Request(socketserver.StreamRequestHandler):
@@ -238,6 +327,9 @@ class Request(socketserver.StreamRequestHandler):
             or operation == "review"
         ):
             result = {"error": "Unknown operation."}
+        elif operation == "show":
+            GLib.idle_add(show_window)
+            result = {"shown": True}
         elif operation == "send":
             result = self.send(request)
         else:
@@ -260,7 +352,19 @@ class Request(socketserver.StreamRequestHandler):
         review = evaluate({"op": "review", "recipient": number, "message": body})
         if "error" in review:
             return review
-        if not approve(number, body, review["transport"]):
+        if request.get("requestForm") is True and codex_peer(self.connection):
+            # The original connection holds the immutable review until a single
+            # decision arrives. Never accept an approval flag from tool arguments.
+            self.connection.settimeout(56)
+            self.wfile.write(
+                json.dumps({"reviewTransport": review["transport"]}).encode() + b"\n"
+            )
+            try:
+                if self.rfile.readline(64) != b'{"decision":"accept"}\n':
+                    return {"status": "cancelled"}
+            except OSError:
+                return {"status": "cancelled"}
+        elif not approve(number, body, review["transport"]):
             return {"status": "cancelled"}
         return evaluate(
             {
@@ -276,6 +380,8 @@ class Request(socketserver.StreamRequestHandler):
 
 with socketserver.UnixStreamServer(str(endpoint), Request) as service:
     threading.Thread(target=service.serve_forever, daemon=True).start()
+    if "--background" in sys.argv:
+        threading.Thread(target=check_background, daemon=True).start()
     try:
         Gtk.main()
     finally:

@@ -132,3 +132,50 @@ test("verification reports all new statuses and ignores old matches", () => {
     assert.ok(verify(false).waiting);
     assert.deepEqual(verify(true).states, ["delivered"]);
 });
+
+test("a temporary row requires a clean refresh and the original delivered ID", () => {
+    const doc = fixture(request.recipient, "");
+    const field = doc.querySelectorAll("mws-message-compose [contenteditable=true]")[0];
+    field.isConnected = true;
+    const query = doc.querySelectorAll;
+    const synced = "A".repeat(24);
+    const temp = "00112233-4455-6677-8899-aabbccddeeff";
+    const row = (id, state, stamp = "Monday") => ({
+        getClientRects: () => [1],
+        getAttribute: () => id,
+        querySelectorAll: selector => selector === "mws-text-message-part" ?
+            [{innerText: request.message}] :
+            [{getAttribute: () => "You said: " + request.message + ". Sent on " + stamp + ". " + state + "."}]
+    });
+    let rows = [row(temp, "Sending"), row(synced, "Delivered")];
+    doc.querySelectorAll = selector => selector === "mws-message-wrapper.outgoing" ? rows : query(selector);
+    let reloads = 0, callback;
+    const route = {...location, reload() { reloads++; }};
+    doc.defaultView.setTimeout = fn => { callback = fn; };
+    const check = opts => run({...request, op:"verify", previous:0, finalCheck:true, ...opts}, route, doc);
+    assert.ok(check({finalCheck:false}).waiting);
+    assert.match(check({}).status, /duplicate/);
+    assert.equal(callback, undefined);
+    const result = check({allowRefresh:true});
+    assert.equal(result.expectedId, synced);
+    field.innerText = "New draft";
+    callback();
+    assert.equal(reloads, 0);
+    field.innerText = "";
+    check({allowRefresh:true});
+    callback();
+    assert.equal(reloads, 1);
+    const recheck = {expectedId: synced, thread: route.pathname};
+    assert.ok(check(recheck).waiting);
+    rows = [row("B".repeat(24), "Delivered")];
+    assert.ok(check(recheck).waiting);
+    rows = [row(synced, "Delivered")];
+    assert.ok(check(recheck).reconciled);
+    rows.push(row(temp, "Sending", "Tuesday"));
+    assert.match(check({allowRefresh:true}).status, /duplicate/);
+    rows[1] = row("B".repeat(24), "Delivered");
+    assert.match(check({allowRefresh:true}).status, /duplicate/);
+    rows[1] = row("B".repeat(24), "Sending");
+    assert.match(check({allowRefresh:true}).status, /duplicate/);
+    assert.equal(reloads, 1);
+});

@@ -83,6 +83,17 @@ if (request.op === "select") {
     options[0].click();
     return {selected: true};
 }
+const hasExtras = composer => {
+    const hasFiles = Array.from(composer.querySelectorAll('input[type="file"]'))
+        .some(input => input.files?.length);
+    const plainControls = new Set(["mws-message-compose-picker-buttons", "mws-icon",
+        "mws-picker-wrapper", "mws-autosize-textarea", "mws-message-send-button",
+        "mw-message-send-button"]);
+    const extraContent = Array.from(composer.querySelectorAll("*")).some(node =>
+        (/^mws?-/.test(node.localName) && !plainControls.has(node.localName)) ||
+        node.matches('img, video, audio, canvas, object, embed, [class*="attachment-preview"], [aria-label^="Remove attachment" i], [data-attachment-id]'));
+    return hasFiles || extraContent;
+};
 const matchingOutgoing = () => all("mws-message-wrapper.outgoing").filter(row =>
     Array.from(row.querySelectorAll("mws-text-message-part")).some(part =>
         part.innerText.trim() === request.message.trim()));
@@ -93,12 +104,15 @@ if (request.op === "verify") {
     const count = outgoing.length;
     const field = all("mws-message-compose [contenteditable=true]")[0];
     if (field && !field.innerText.trim() && count > request.previous) {
-        const states = outgoing.slice(request.previous).map(row => {
+        const fresh = outgoing.slice(request.previous);
+        const stamps = [];
+        const states = fresh.map(row => {
             const prefix = "You said: " + request.message.trim() + ". ";
             const label = Array.from(row.querySelectorAll("[aria-label]"), el => el.getAttribute("aria-label"))
                 .find(text => text.startsWith(prefix));
             if (!label) return "unknown";
             const suffix = label.slice(prefix.length).trim();
+            stamps.push(suffix.match(/^Sent on (.+?)\. (?:Sending|Delivered|Read)\.$/)?.[1]);
             if (/(?:^|\. )(?:Not sent|Failed to send|Couldn't send|Not delivered|Failed)[.!]?$/i.test(suffix)) return "failed";
             if (/(?:^|\. )(?:Sending|Pending|Queued|Waiting for connection)[.…]*$/i.test(suffix)) return "pending";
             if (/(?:^|\. )Read[.]?$/i.test(suffix)) return "read";
@@ -106,6 +120,34 @@ if (request.op === "verify") {
             if (/(?:^|\. )Sent[.]?$/i.test(suffix)) return "sent";
             return "unknown";
         });
+        // A temporary UUID can linger next to the synced row. Never discard
+        // either based on appearance alone. Recheck the same ID after reload.
+        const ids = fresh.map(row => row.getAttribute?.("msg-id"));
+        const pending = states.indexOf("pending");
+        const confirmed = states.findIndex(state => ["delivered", "read"].includes(state));
+        if (request.expectedId) {
+            if (request.thread !== location.pathname || states.length !== 1 ||
+                confirmed !== 0 || ids[0] !== request.expectedId) return waiting;
+            return {status: "Google Messages status: " + states[0] + ".",
+                matchingNewRows: 1, states, reconciled: true};
+        }
+        if (request.previous === 0 && states.length === 2 && pending >= 0 && confirmed >= 0 &&
+            stamps[0] && stamps[0] === stamps[1] &&
+            /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(ids[pending]) &&
+            /^[a-zA-Z0-9_-]{24}$/.test(ids[confirmed])) {
+            if (!request.finalCheck) return waiting;
+            const composers = all("mws-message-compose");
+            if (request.allowRefresh && composers.length === 1 && composers[0].contains(field) &&
+                !field.innerText && !hasExtras(composers[0]) &&
+                /^\/web\/conversations\/[^/]+$/.test(location.pathname)) {
+                const thread = location.pathname;
+                document.defaultView.setTimeout(() => {
+                    if (location.pathname === thread && field.isConnected && !field.innerText &&
+                        composers[0].contains(field) && !hasExtras(composers[0])) location.reload();
+                }, 50);
+                return {refreshing: true, expectedId: ids[confirmed], thread, states};
+            }
+        }
         if (states.length > 1 || request.finalCheck || states[0] === "failed")
             return {
                 status: states.length > 1 ? "Possible duplicate. Check the thread. Do not retry." :
@@ -125,15 +167,7 @@ if (["compose", "review", "send"].includes(request.op)) {
     if (composers.length !== 1 || !composers[0].contains(field))
         return {error: "Cannot verify the message editor."};
     const composer = composers[0];
-    const hasFiles = Array.from(composer.querySelectorAll('input[type="file"]'))
-        .some(input => input.files?.length);
-    const plainControls = new Set(["mws-message-compose-picker-buttons", "mws-icon",
-        "mws-picker-wrapper", "mws-autosize-textarea", "mws-message-send-button",
-        "mw-message-send-button"]);
-    const extraContent = Array.from(composer.querySelectorAll("*")).some(node =>
-        (/^mws?-/.test(node.localName) && !plainControls.has(node.localName)) ||
-        node.matches('img, video, audio, canvas, object, embed, [class*="attachment-preview"], [aria-label^="Remove attachment" i], [data-attachment-id]'));
-    if (hasFiles || extraContent)
+    if (hasExtras(composer))
         return {error: "Remove any attachments or previews before sending a text."};
     if (request.op === "compose") {
         if (field.innerText === request.message) {

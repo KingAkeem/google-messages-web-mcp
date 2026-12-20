@@ -1,6 +1,6 @@
 # Google Messages Web MCP
 
-Read and search Android texts from Codex on Ubuntu. The connector opens Google Messages for Web in a dedicated desktop window. You can minimize it after pairing. **Sending starts off** and requires your approval for each text.
+Read and search Android texts from Codex on Ubuntu. The connector opens Google Messages for Web in a dedicated desktop window. Choose **Run in background** after pairing to hide it. **Sending starts off** and requires your approval for each text.
 
 This experimental, independent project uses the English Google Messages interface. Changes to Google's website can affect how it works.
 
@@ -48,7 +48,7 @@ Keep sending disabled. Remind me to restart Codex to load the tools.
 3. Install the package. Replace the example filename with the one you downloaded.
 
    ```sh
-   sudo apt install ./google-messages-web-mcp_0.1.0_amd64.deb
+   sudo apt install ./google-messages-web-mcp_0.2.0_amd64.deb
    ```
 
 4. Open **Google Messages for Codex** from the applications menu. Sign in and tap the matching emoji on your phone if prompted.
@@ -88,13 +88,19 @@ For manual registration, run `google-messages-web-mcp setup-codex` to preview th
 
 Use international numbers with a leading `+` and country code. The connector requires a visible numeric recipient. It stops on name-only headers, ambiguous matches, different drafts or unexpected controls. Group sends and attachments are outside the current scope.
 
+## Background mode
+
+The MCP starts the inbox in the background on first use. If it cannot load conversations, it opens the window for sign-in or reconnection. A graphical Linux session is still required. Open **Google Messages for Codex** again to show the hidden window. Closing it stops the process until the next request. You can also start it with `google-messages-web-mcp background`.
+
 ## Send a text
 
-1. Open the inbox and select **Enable sending for this session**.
+1. Open the inbox and select **Allow send requests (approve each text)** once. This preference persists across restarts. You can now click **Run in background**.
 2. Ask Codex to send a short test to your own number, including the country code. Use a direct conversation with an empty draft and no attachments.
-3. Review the number, message and SMS or RCS mode in the confirmation window. Check the box and choose **Send**, or cancel. A cancelled message may remain as a draft.
-4. Keep the conversation open until the result appears. A pending message may still arrive. If you see a duplicate warning or an unknown status, check the thread and phone before retrying. Only delivered or read confirms delivery. Carrier fees may apply.
-5. Turn off **Enable sending for this session** when you're done. Closing the inbox also resets the switch.
+3. Review the exact number, text and send mode in the Codex form. Select the send option and submit to approve once. If the connector cannot verify a compatible Codex process, use the desktop confirmation dialog instead. Declining or timing out cancels the request. A cancelled message may remain as a draft.
+4. Leave the conversation unchanged until the result appears. If a temporary sending bubble appears beside a delivered copy with the same timestamp, the connector may refresh the hidden conversation once when the composer is empty. It checks that only the original delivered message remains. A pending message may still arrive. If you see a duplicate warning or an unknown status, check the thread and phone before retrying. Only delivered or read confirms delivery. Carrier fees may apply.
+5. To return to read-only access, clear **Allow send requests (approve each text)**.
+
+If your Codex client cannot display approval forms, set `env = { GOOGLE_MESSAGES_DESKTOP_APPROVAL = "1" }` under `[mcp_servers.google_messages_web]` in your Codex configuration and restart Codex. If you already have an `env` table, add the variable there. This chooses desktop approval for future requests. The connector never retries a cancelled send.
 
 ## Privacy and access
 
@@ -117,7 +123,7 @@ python3.12 -m venv .venv
 /usr/bin/python3 web_inbox.py
 ```
 
-Sign in inside the window and confirm the matching emoji on your phone if prompted. Keep the window open. Google allows one active computer client at a time. If another browser takes over, return to this window and reconnect. See [Google's pairing instructions](https://support.google.com/messages/answer/7611075).
+Sign in inside the window and confirm the matching emoji on your phone if prompted. Leave the inbox running or choose **Run in background**. Google allows one active computer client at a time. If another browser takes over, return to this window and reconnect. See [Google's pairing instructions](https://support.google.com/messages/answer/7611075).
 
 In another terminal at the repository root, run the read-only connection check. It requests live previews and prints counts and tool names. It never requests a send.
 
@@ -133,7 +139,7 @@ Publish the amd64 `.deb` and its `SHA256SUMS` file together on each stable GitHu
 
 ```sh
 cd dist
-sha256sum google-messages-web-mcp_0.1.0_amd64.deb > SHA256SUMS
+sha256sum google-messages-web-mcp_0.2.0_amd64.deb > SHA256SUMS
 ```
 
 ## Offline development checks
