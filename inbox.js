@@ -1,5 +1,8 @@
 if (location.origin !== "https://messages.google.com" || !location.pathname.startsWith("/web/"))
     return {error: "Sign in to Google Messages in the Codex inbox window."};
+// Keep navigation within the current Google account, including the default route.
+const route = /^(\/web\/(?:u\/\d+\/)?conversations)(?:\/([^/]+))?\/?$/.exec(location.pathname);
+const newChat = route && route[1] + "/new";
 // Mask the full snippet when it resembles an authentication message.
 const mask = text => /\b(?:one[ -]time|verification|security code|authentication code|access code|login code|sign[ -]in code|confirmation code|passcode|otp|2fa|mfa|do not share|don't share|never share)\b|\b(?:code\s*(?:is|:)\s*[a-z0-9]{4,12}|[0-9]{4,8}\s+is your[^\n]{0,48}\bcode)\b/i.test(text)
     ? "[Possible verification code hidden]" : text;
@@ -27,7 +30,7 @@ const renderedMessages = target => {
 };
 const limit = Math.min(100, Math.max(1, Number(request.limit) || 20));
 const waiting = {waiting: true};
-if (request.op === "status") return {inboxLoaded: threads.length > 0, pageReady: location.pathname.startsWith("/web/conversations")};
+if (request.op === "status") return {inboxLoaded: threads.length > 0, pageReady: Boolean(route)};
 if (request.op === "list" || request.op === "search") {
     if (!threads.length) return {error: "No loaded conversations. Check sign-in and phone connection."};
     if (request.op === "list") return {results: threads.slice(0, limit)};
@@ -63,13 +66,13 @@ const active = all("mws-header .title-name");
 if (["start", "address", "select"].includes(request.op) && active.length === 1 && matchesNumber(active[0].innerText))
     return {selected: true};
 if (request.op === "start") {
-    const start = all("a[href]").filter(a => a.pathname === "/web/conversations/new" && a.classList.contains("fab"));
+    const start = all("a[href]").filter(a => newChat && a.origin === location.origin && a.pathname === newChat && a.classList.contains("fab"));
     if (start.length !== 1) return {error: "Start chat unavailable."};
     start[0].click();
     return {started: true};
 }
 if (request.op === "address") {
-    if (!location.pathname.endsWith("/new")) return waiting;
+    if (location.pathname !== newChat) return waiting;
     const fields = all('input[type="text"],input[type="tel"],input:not([type])');
     if (fields.length !== 1) return waiting;
     if (fields[0].value === number) return {entered: true};
@@ -131,6 +134,9 @@ if (request.op === "verify") {
             return {status: "Google Messages status: " + states[0] + ".",
                 matchingNewRows: 1, states, reconciled: true};
         }
+        // The synced row can appear before its delivery label is populated.
+        if (!request.finalCheck && states.length === 2 && pending >= 0 &&
+            (states.includes("unknown") || states.includes("sent"))) return waiting;
         if (request.previous === 0 && states.length === 2 && pending >= 0 && confirmed >= 0 &&
             stamps[0] && stamps[0] === stamps[1] &&
             /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(ids[pending]) &&
@@ -139,7 +145,7 @@ if (request.op === "verify") {
             const composers = all("mws-message-compose");
             if (request.allowRefresh && composers.length === 1 && composers[0].contains(field) &&
                 !field.innerText && !hasExtras(composers[0]) &&
-                /^\/web\/conversations\/[^/]+$/.test(location.pathname)) {
+                route?.[2] && route[2] !== "new") {
                 const thread = location.pathname;
                 document.defaultView.setTimeout(() => {
                     if (location.pathname === thread && field.isConnected && !field.innerText &&

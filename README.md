@@ -48,7 +48,7 @@ Keep sending disabled. Remind me to restart Codex to load the tools.
 3. Install the package. Replace the example filename with the one you downloaded.
 
    ```sh
-   sudo apt install ./google-messages-web-mcp_0.2.0_amd64.deb
+   sudo apt install ./google-messages-web-mcp_0.2.1_amd64.deb
    ```
 
 4. Open **Google Messages for Codex** from the applications menu. Sign in and tap the matching emoji on your phone if prompted.
@@ -139,7 +139,7 @@ Publish the amd64 `.deb` and its `SHA256SUMS` file together on each stable GitHu
 
 ```sh
 cd dist
-sha256sum google-messages-web-mcp_0.2.0_amd64.deb > SHA256SUMS
+sha256sum google-messages-web-mcp_0.2.1_amd64.deb > SHA256SUMS
 ```
 
 ## Offline development checks

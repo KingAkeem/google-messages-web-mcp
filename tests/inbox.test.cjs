@@ -133,7 +133,8 @@ test("verification reports all new statuses and ignores old matches", () => {
     assert.deepEqual(verify(true).states, ["delivered"]);
 });
 
-test("a temporary row requires a clean refresh and the original delivered ID", () => {
+for (const pathname of [location.pathname, "/web/u/0/conversations/demo"]) {
+test("temporary row requires a clean refresh and original ID at " + pathname, () => {
     const doc = fixture(request.recipient, "");
     const field = doc.querySelectorAll("mws-message-compose [contenteditable=true]")[0];
     field.isConnected = true;
@@ -150,9 +151,13 @@ test("a temporary row requires a clean refresh and the original delivered ID", (
     let rows = [row(temp, "Sending"), row(synced, "Delivered")];
     doc.querySelectorAll = selector => selector === "mws-message-wrapper.outgoing" ? rows : query(selector);
     let reloads = 0, callback;
-    const route = {...location, reload() { reloads++; }};
+    const route = {...location, pathname, reload() { reloads++; }};
     doc.defaultView.setTimeout = fn => { callback = fn; };
     const check = opts => run({...request, op:"verify", previous:0, finalCheck:true, ...opts}, route, doc);
+    rows[1] = row(synced, "Other");
+    assert.ok(check({finalCheck:false}).waiting);
+    assert.match(check({}).status, /duplicate/);
+    rows[1] = row(synced, "Delivered");
     assert.ok(check({finalCheck:false}).waiting);
     assert.match(check({}).status, /duplicate/);
     assert.equal(callback, undefined);
@@ -178,4 +183,24 @@ test("a temporary row requires a clean refresh and the original delivered ID", (
     rows[1] = row("B".repeat(24), "Sending");
     assert.match(check({allowRefresh:true}).status, /duplicate/);
     assert.equal(reloads, 1);
+});
+}
+
+test("Start chat and readiness respect the active account and origin", () => {
+    for (const base of ["/web/conversations", "/web/u/0/conversations", "/web/u/12/conversations"]) {
+        const route = {...location, pathname: base};
+        let clicks = 0;
+        const link = {origin: location.origin, pathname: base + "/new", getClientRects: () => [1],
+            classList: {contains: c => c === "fab"}, click() { clicks++; }};
+        const links = [{...link, origin: "https://example.org"}, {...link, pathname: "/web/u/9/conversations/new"}];
+        const doc = {querySelectorAll: sel => sel === "a[href]" ? links : []};
+        assert.ok(run({op:"status"}, route, doc).pageReady);
+        assert.ok(run({...request, op:"start"}, route, doc).error);
+        links.push(link);
+        assert.ok(run({...request, op:"start"}, route, doc).started);
+        assert.equal(clicks, 1);
+        route.pathname = "/web/u/other/conversations";
+        assert.equal(run({op:"status"}, route, doc).pageReady, false);
+        assert.ok(run({...request, op:"start"}, route, doc).error);
+    }
 });
