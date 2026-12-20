@@ -70,6 +70,8 @@ def send_sms(recipient: Number, message: Body) -> dict[str, object]:
     """Send one direct SMS/RCS after explicit user request and desktop approval."""
     if not message.strip() or "\x00" in message:
         raise ValueError("Enter a nonblank text without NUL characters.")
+    if not inbox("status").get("sendingEnabled"):
+        return {"status": "Sending is off. Enable it in the desktop inbox."}
     for op in ("start", "address", "select", "compose"):
         if op == "compose":
             time.sleep(1.5)

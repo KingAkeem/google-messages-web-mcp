@@ -19,7 +19,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         import asyncio
 
         with tempfile.TemporaryDirectory() as home:
-            path = Path(home) / ".local/share/codex-messages-web/inbox.sock"
+            path = Path(home) / ".local/share/codex-messages-web/connector-v2.sock"
             path.parent.mkdir(parents=True)
             self.assertLess(len(str(path)), 108)
             requests = []
@@ -75,6 +75,8 @@ class SendingTests(unittest.TestCase):
 
         def simulate(op, **fields):
             operations.append(op)
+            if op == "status":
+                return {"sendingEnabled": True}
             if op == "send":
                 if isinstance(outcome, Exception):
                     raise outcome
@@ -92,7 +94,8 @@ class SendingTests(unittest.TestCase):
         status, actions = self.exercise({"previous": 0})
         self.assertEqual(status, "verified")
         self.assertEqual(
-            actions, ["start", "address", "select", "compose", "send", "verify"]
+            actions,
+            ["status", "start", "address", "select", "compose", "send", "verify"],
         )
 
     def test_cancelled(self):
@@ -107,3 +110,41 @@ class SendingTests(unittest.TestCase):
     def test_missing_dialog_fails_closed(self):
         with patch.object(approval.subprocess, "run", side_effect=FileNotFoundError):
             self.assertFalse(approval.approve("+12025550123", "Synthetic message"))
+
+
+class SetupTests(unittest.TestCase):
+    def test_registration_preserves_config_and_is_repeatable(self):
+        from setup_codex import registration, save
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.toml"
+            original = b'# Keep this comment\nmodel = "example"\n'
+            config.write_bytes(original)
+            executable = Path("/example/.venv/bin/python")
+            server = Path("/example path/messages_web.py")
+            prior, block = registration(config, executable, server)
+            self.assertEqual(prior, original)
+            save(config, prior, block)
+            self.assertTrue(config.read_bytes().startswith(original))
+            self.assertFalse(registration(config, executable, server)[1])
+            with self.assertRaises(ValueError):
+                registration(config, executable, Path("/other"))
+            with self.assertRaises(ValueError):
+                save(config, prior, block)
+
+    def test_read_only_stops_before_any_write_operation(self):
+        with patch.object(web, "call", return_value={"sendingEnabled": False}) as call:
+            result = web.send_sms("+12025550123", "Synthetic message")
+        self.assertIn("Sending is off", result["status"])
+        call.assert_called_once_with("status")
+
+    def test_disabled_entry_requires_explicit_reenable(self):
+        from setup_codex import registration
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.toml"
+            original = '[mcp_servers.google_messages_web]\ncommand="python"\nargs=["test.py"]\nenabled=false\n'
+            config.write_text(original)
+            with self.assertRaisesRegex(ValueError, "enabled = true"):
+                registration(config, Path("python"), Path("test.py"))
+            self.assertEqual(config.read_text(), original)

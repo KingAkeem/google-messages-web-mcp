@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+app=/usr/lib/google-messages-web-mcp
+case "${1:-inbox}" in
+    inbox) exec /usr/bin/python3 "$app/web_inbox.py" ;;
+    setup-codex) shift; exec /usr/bin/python3.12 "$app/setup_codex.py" "$@" ;;
+    check) exec /usr/bin/python3.12 "$app/check_inbox.py" ;;
+    *) printf '%s\n' 'Usage: google-messages-web-mcp [inbox | setup-codex [--apply] | check]' >&2; exit 2 ;;
+esac

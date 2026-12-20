@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Google Messages for Codex
+Comment=Pair Google Messages and configure the local Codex connector
+Exec=google-messages-web-mcp inbox
+Icon=internet-web-browser
+Terminal=false
+Categories=Network;Chat;

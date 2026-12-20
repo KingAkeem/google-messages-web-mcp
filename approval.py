@@ -1,7 +1,7 @@
 import subprocess
 
 
-def approve(recipient, message):
+def approve(recipient, message, transport="SMS/RCS"):
     try:
         result = subprocess.run(
             [
@@ -9,13 +9,13 @@ def approve(recipient, message):
                 "--text-info",
                 "--width=560",
                 "--height=400",
-                "--title=Review outgoing SMS/RCS",
+                f"--title=Review outgoing text ({transport})",
                 "--ok-label=Send",
                 f"--checkbox=Send this exact text to {recipient}",
             ],
             input=message,
             encoding="utf-8",
-            timeout=90,
+            timeout=55,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,

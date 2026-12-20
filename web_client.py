@@ -4,7 +4,7 @@ import json
 import socket
 from pathlib import Path
 
-endpoint = Path.home() / ".local/share/codex-messages-web/inbox.sock"
+endpoint = Path.home() / ".local/share/codex-messages-web/connector-v2.sock"
 
 
 def call(op, **fields):
