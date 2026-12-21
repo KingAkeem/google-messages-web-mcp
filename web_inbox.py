@@ -256,6 +256,7 @@ def evaluate(request, approval=None):
             view.grab_focus()
         if operation == "verify" and window.get_visible():
             request["allowRefresh"] = False
+            request["allowReopen"] = False
         script = Path(__file__).with_name("inbox.js").read_text()
         code = (
             "JSON.stringify((request => {\n"

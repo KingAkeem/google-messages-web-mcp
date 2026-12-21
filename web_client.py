@@ -9,7 +9,7 @@ endpoint = Path.home() / ".local/share/codex-messages-web/connector-v2.sock"
 
 def call(op, *, review=None, **fields):
     with socket.socket(socket.AF_UNIX) as conn:
-        conn.settimeout(110)
+        conn.settimeout(8 if op == "verify" else 110)
         conn.connect(str(endpoint))
         if review is not None:
             fields["requestForm"] = True

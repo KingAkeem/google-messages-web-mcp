@@ -48,7 +48,7 @@ Keep sending disabled. Remind me to restart Codex to load the tools.
 3. Install the package. Replace the example filename with the one you downloaded.
 
    ```sh
-   sudo apt install ./google-messages-web-mcp_0.2.1_amd64.deb
+   sudo apt install ./google-messages-web-mcp_0.2.2_amd64.deb
    ```
 
 4. Open **Google Messages for Codex** from the applications menu. Sign in and tap the matching emoji on your phone if prompted.
@@ -97,7 +97,7 @@ The MCP starts the inbox in the background on first use. If it cannot load conve
 1. Open the inbox and select **Allow send requests (approve each text)** once. This preference persists across restarts. You can now click **Run in background**.
 2. Ask Codex to send a short test to your own number, including the country code. Use a direct conversation with an empty draft and no attachments.
 3. Review the exact number, text and send mode in the Codex form. Select the send option and submit to approve once. If the connector cannot verify a compatible Codex process, use the desktop confirmation dialog instead. Declining or timing out cancels the request. A cancelled message may remain as a draft.
-4. Leave the conversation unchanged until the result appears. If a temporary sending bubble appears beside a delivered copy with the same timestamp, the connector may refresh the hidden conversation once when the composer is empty. It checks that only the original delivered message remains. A pending message may still arrive. If you see a duplicate warning or an unknown status, check the thread and phone before retrying. Only delivered or read confirms delivery. Carrier fees may apply.
+4. Leave the conversation unchanged for up to 65 seconds after sending. If a temporary sending bubble lingers beside a confirmed delivery, the hidden connector can refresh the page once when the composer is empty. If Google loses the phone connection, reconnect before checking the thread. It never resends the text. It checks for a single matching delivered or read message with a stable ID. A pending message may still arrive. If you see a duplicate warning or an unknown status, check the thread and phone before retrying. Only delivered or read confirms delivery. Carrier fees may apply.
 5. To return to read-only access, clear **Allow send requests (approve each text)**.
 
 If your Codex client cannot display approval forms, set `env = { GOOGLE_MESSAGES_DESKTOP_APPROVAL = "1" }` under `[mcp_servers.google_messages_web]` in your Codex configuration and restart Codex. If you already have an `env` table, add the variable there. This chooses desktop approval for future requests. The connector never retries a cancelled send.
@@ -139,7 +139,7 @@ Publish the amd64 `.deb` and its `SHA256SUMS` file together on each stable GitHu
 
 ```sh
 cd dist
-sha256sum google-messages-web-mcp_0.2.1_amd64.deb > SHA256SUMS
+sha256sum google-messages-web-mcp_0.2.2_amd64.deb > SHA256SUMS
 ```
 
 ## Offline development checks

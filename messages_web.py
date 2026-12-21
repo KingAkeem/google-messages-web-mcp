@@ -121,6 +121,7 @@ async def send_sms(recipient: Number, message: Body, ctx: Context) -> dict[str, 
 
 
 def send_once(recipient: str, message: str, review=None) -> dict[str, object]:
+    tool_deadline = time.monotonic() + 150
     if not message.strip() or "\x00" in message:
         raise ValueError("Enter a nonblank text without NUL characters.")
     if not inbox("status").get("sendingEnabled"):
@@ -142,32 +143,65 @@ def send_once(recipient: str, message: str, review=None) -> dict[str, object]:
         result = call("send", recipient=recipient, message=message, review=review)
         if "previous" not in result:
             return result
-        for attempt in range(20):
-            time.sleep(0.5)
-            check = call(
-                "verify",
-                recipient=recipient,
-                message=message,
-                previous=result["previous"],
-                finalCheck=attempt == 19,
-                allowRefresh=attempt == 19
-                and result["previous"] == 0
-                and call("status").get("background", False),
-            )
-            if check.get("refreshing"):
-                return reconcile(recipient, message, check)
-            if not check.get("waiting"):
-                return check
+        return verify_delivery(
+            recipient,
+            message,
+            result["previous"],
+            min(tool_deadline, time.monotonic() + 65),
+        )
     except (OSError, ValueError, RuntimeError):
         pass
     return {"status": "Submission unconfirmed. Check the thread before retrying."}
 
 
-def reconcile(recipient, message, check):
-    """Poll after a single refresh. Never repeat a send or expose internal IDs."""
+def verify_delivery(recipient, message, previous, deadline):
+    """Wait for late delivery labels without ever replaying the activation."""
+    last = {"status": "Submission unconfirmed. Check the thread before retrying."}
+    for attempt in range(75):
+        time.sleep(0.5 if attempt < 20 else 1)
+        if time.monotonic() >= deadline:
+            break
+        try:
+            check = call(
+                "verify",
+                recipient=recipient,
+                message=message,
+                previous=previous,
+                finalCheck=attempt >= 19,
+                allowRefresh=attempt >= 19 and previous == 0,
+            )
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if check.get("disconnected"):
+            return {
+                "status": "Google Messages lost the phone connection. Check the phone. Do not retry."
+            }
+        if check.get("refreshing"):
+            return reconcile(recipient, message, check, deadline)
+        if check.get("waiting"):
+            continue
+        if check.get("states") not in (["pending"], ["sent"], ["unknown"]) and not (
+            len(check.get("states", [])) == 2
+            and "pending" in check["states"]
+            and any(state in check["states"] for state in ("unknown", "sent"))
+        ):
+            return check
+        last = check
+    return last
+
+
+def reconcile(recipient, message, check, deadline=None):
+    """Recover only the original hidden thread and require three stable reads."""
+    if deadline is None:
+        deadline = time.monotonic() + 55
     stable = 0
-    for _ in range(20):
-        time.sleep(0.5)
+    reopened = False
+    expected = check["expectedId"]
+    conflict = None
+    for attempt in range(60):
+        time.sleep(1)
+        if time.monotonic() >= deadline:
+            break
         try:
             result = call(
                 "verify",
@@ -175,19 +209,30 @@ def reconcile(recipient, message, check):
                 message=message,
                 previous=0,
                 finalCheck=True,
-                expectedId=check["expectedId"],
+                expectedId=expected,
                 thread=check["thread"],
+                allowReopen=attempt >= 2 and not reopened,
             )
         except (OSError, RuntimeError, ValueError):
             stable = 0
             continue
+        reopened = reopened or result.get("reopened", False)
+        if result.get("conflict"):
+            conflict = result["states"]
+        if result.get("disconnected"):
+            return {
+                "status": "Google Messages reported delivery, then lost the phone connection. A second row was pending. Check the phone. Do not retry.",
+                "states": conflict or check["states"],
+                "connectionLost": True,
+            }
         stable = stable + 1 if result.get("reconciled") else 0
         if stable >= 3:
             return result
+    states = conflict or check["states"]
     return {
         "status": "Possible duplicate. Check the thread. Do not retry.",
-        "states": check["states"],
-        "matchingNewRows": 2,
+        "states": states,
+        "matchingNewRows": len(states),
     }
 
 

@@ -142,6 +142,7 @@ test("temporary row requires a clean refresh and original ID at " + pathname, ()
     const synced = "A".repeat(24);
     const temp = "00112233-4455-6677-8899-aabbccddeeff";
     const row = (id, state, stamp = "Monday") => ({
+        isConnected:true,
         getClientRects: () => [1],
         getAttribute: () => id,
         querySelectorAll: selector => selector === "mws-text-message-part" ?
@@ -151,7 +152,7 @@ test("temporary row requires a clean refresh and original ID at " + pathname, ()
     let rows = [row(temp, "Sending"), row(synced, "Delivered")];
     doc.querySelectorAll = selector => selector === "mws-message-wrapper.outgoing" ? rows : query(selector);
     let reloads = 0, callback;
-    const route = {...location, pathname, reload() { reloads++; }};
+    const route = {...location, pathname, reload(){ reloads++; }};
     doc.defaultView.setTimeout = fn => { callback = fn; };
     const check = opts => run({...request, op:"verify", previous:0, finalCheck:true, ...opts}, route, doc);
     rows[1] = row(synced, "Other");
@@ -171,11 +172,25 @@ test("temporary row requires a clean refresh and original ID at " + pathname, ()
     callback();
     assert.equal(reloads, 1);
     const recheck = {expectedId: synced, thread: route.pathname};
-    assert.ok(check(recheck).waiting);
+    assert.ok(check(recheck).conflict);
     rows = [row("B".repeat(24), "Delivered")];
     assert.ok(check(recheck).waiting);
     rows = [row(synced, "Delivered")];
     assert.ok(check(recheck).reconciled);
+    const stamp = "December 21, 2026 at 2:37\u202fAM";
+    rows = [row(temp, "Sending", stamp)];
+    const single = check({allowRefresh:true});
+    assert.deepEqual(single.states, ["pending"]);
+    assert.ok(!single.refreshing);
+    assert.ok(!check({allowRefresh:true, previous:1}).refreshing);
+    rows = [row(synced, "Delivered", stamp.replace("37", "39"))];
+
+    rows.push(row(temp, "Sending", stamp));
+    assert.equal(check({allowRefresh:true}).expectedId, synced);
+    rows = [row(synced, "Delivered", stamp.replace("37", "46"))];
+    rows.push(row(temp, "Sending", stamp));
+    assert.match(check({allowRefresh:true}).status, /duplicate/);
+    rows.pop();
     rows.push(row(temp, "Sending", "Tuesday"));
     assert.match(check({allowRefresh:true}).status, /duplicate/);
     rows[1] = row("B".repeat(24), "Delivered");
@@ -203,4 +218,32 @@ test("Start chat and readiness respect the active account and origin", () => {
         assert.equal(run({op:"status"}, route, doc).pageReady, false);
         assert.ok(run({...request, op:"start"}, route, doc).error);
     }
+});
+
+test("recovery only opens the exact recipient and route from the same account inbox", () => {
+    let clicks = 0;
+    const route = {...location, pathname: "/web/u/0/conversations"};
+    const thread = route.pathname + "/demo";
+    const link = {origin: location.origin, pathname: thread, click: () => clicks++};
+    const row = {innerText: request.recipient, querySelector: () => link, getClientRects: () => [1]};
+    const rows = [row];
+    const doc = {querySelectorAll: s => s === "mws-conversation-list-item" ? rows : []};
+    const check = opts => run({...request, op:"verify", allowReopen:true, expectedId:"original", thread, ...opts}, route, doc);
+    assert.ok(check({}).reopened);
+    check({allowReopen:false});
+    check({recipient:"+12025550124"});
+    check({thread:thread+"2"});
+    rows.push(row);
+    check({});
+    rows.pop();
+    route.pathname = "/web/u/1/conversations";
+    check({});
+    route.pathname = "/web/u/0/conversations/other";
+    check({});
+    assert.equal(clicks, 1);
+});
+
+test("phone connection failures are distinct from a thread change", () => {
+    const route = {...location, pathname:"/web/unableToConnect"};
+    assert.ok(run({...request, op:"verify"}, route, fixture("", "")).disconnected);
 });

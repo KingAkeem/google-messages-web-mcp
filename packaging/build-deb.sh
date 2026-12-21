@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-version=${1:-0.2.1}
+version=${1:-0.2.2}
 python=${PYTHON:-python3.12}
 dpkg --validate-version "$version"
 stage=$(mktemp -d)

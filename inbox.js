@@ -65,8 +65,10 @@ const enterText = (field, text) => {
 const active = all("mws-header .title-name");
 if (["start", "address", "select"].includes(request.op) && active.length === 1 && matchesNumber(active[0].innerText))
     return {selected: true};
+const startLinks = () => all("a[href]").filter(a => newChat && a.origin === location.origin &&
+    a.pathname === newChat && a.classList.contains("fab"));
 if (request.op === "start") {
-    const start = all("a[href]").filter(a => newChat && a.origin === location.origin && a.pathname === newChat && a.classList.contains("fab"));
+    const start = startLinks();
     if (start.length !== 1) return {error: "Start chat unavailable."};
     start[0].click();
     return {started: true};
@@ -101,6 +103,20 @@ const matchingOutgoing = () => all("mws-message-wrapper.outgoing").filter(row =>
     Array.from(row.querySelectorAll("mws-text-message-part")).some(part =>
         part.innerText.trim() === request.message.trim()));
 if (request.op === "verify") {
+    if (location.pathname === "/web/unableToConnect") return {disconnected: true};
+    // A reload may land on the inbox. Never navigate away from a different
+    // conversation or select a thread by message text alone.
+    if (request.allowReopen && request.expectedId && route && !route[2] &&
+        !active.length && !all("mws-message-compose").length &&
+        request.thread?.startsWith(route[1] + "/") &&
+        /^[^/]+$/.test(request.thread.slice(route[1].length + 1)) &&
+        request.thread !== newChat) {
+        const targets = rows.filter(row => row.link.origin === location.origin &&
+            row.link.pathname === request.thread && matchesNumber(row.title));
+        if (targets.length !== 1) return waiting;
+        targets[0].link.click();
+        return {waiting: true, reopened: true};
+    }
     if (active.length !== 1 || !matchesNumber(active[0].innerText))
         return {status: "Thread changed. Submission unconfirmed."};
     const outgoing = matchingOutgoing();
@@ -128,30 +144,46 @@ if (request.op === "verify") {
         const ids = fresh.map(row => row.getAttribute?.("msg-id"));
         const pending = states.indexOf("pending");
         const confirmed = states.findIndex(state => ["delivered", "read"].includes(state));
+        // Google can assign a later minute to the synced message. Treat
+        // timestamps as a constraint, never as proof of delivery.
+        const stampTime = stamp => {
+            const m = stamp?.match(/^([A-Za-z]+ \d{1,2}, \d{4}) at (\d{1,2}):(\d{2})\s+([AP]M)$/);
+            if (!m) return NaN;
+            const hour = Number(m[2]) % 12 + (m[4] === "PM" ? 12 : 0);
+            return Date.parse(m[1] + " " + String(hour).padStart(2, "0") + ":" + m[3] + ":00 UTC");
+        };
+        const nearby = (from, to) => {
+            const delay = stampTime(to) - stampTime(from);
+            return Boolean(from && to) && (from === to || (delay >= 0 && delay <= 180000));
+        };
+        const synced = id => /^[a-zA-Z0-9_-]{24}$/.test(id);
         if (request.expectedId) {
-            if (request.thread !== location.pathname || states.length !== 1 ||
-                confirmed !== 0 || ids[0] !== request.expectedId) return waiting;
+            if (request.thread !== location.pathname) return waiting;
+            if (states.length > 1) return {conflict: true, states};
+            if (confirmed !== 0 || ids[0] !== request.expectedId) return waiting;
             return {status: "Google Messages status: " + states[0] + ".",
                 matchingNewRows: 1, states, reconciled: true};
         }
-        // The synced row can appear before its delivery label is populated.
         if (!request.finalCheck && states.length === 2 && pending >= 0 &&
             (states.includes("unknown") || states.includes("sent"))) return waiting;
-        if (request.previous === 0 && states.length === 2 && pending >= 0 && confirmed >= 0 &&
-            stamps[0] && stamps[0] === stamps[1] &&
-            /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(ids[pending]) &&
-            /^[a-zA-Z0-9_-]{24}$/.test(ids[confirmed])) {
+        const pair = states.length === 2 && confirmed >= 0 && synced(ids[confirmed]) &&
+            nearby(stamps[pending], stamps[confirmed]);
+        if (request.previous === 0 && pending >= 0 && pair &&
+            /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(ids[pending])) {
             if (!request.finalCheck) return waiting;
             const composers = all("mws-message-compose");
             if (request.allowRefresh && composers.length === 1 && composers[0].contains(field) &&
                 !field.innerText && !hasExtras(composers[0]) &&
                 route?.[2] && route[2] !== "new") {
                 const thread = location.pathname;
+                // Changing routes preserves the web client's optimistic row.
+                // Only reload after a distinct synced delivery is visible.
                 document.defaultView.setTimeout(() => {
                     if (location.pathname === thread && field.isConnected && !field.innerText &&
-                        composers[0].contains(field) && !hasExtras(composers[0])) location.reload();
+                        composers[0].contains(field) && !hasExtras(composers[0]) &&
+                        fresh.every(row => row.isConnected)) location.reload();
                 }, 50);
-                return {refreshing: true, expectedId: ids[confirmed], thread, states};
+                return {refreshing: true, thread, states, expectedId: ids[confirmed]};
             }
         }
         if (states.length > 1 || request.finalCheck || states[0] === "failed")

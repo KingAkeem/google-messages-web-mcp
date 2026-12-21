@@ -272,9 +272,65 @@ class ReconciliationTests(unittest.TestCase):
             patch.object(
                 web,
                 "call",
-                side_effect=[{"reconciled": True}] + [{"waiting": True}] * 19,
+                side_effect=[{"reconciled": True}] + [{"waiting": True}] * 59,
             ),
             patch.object(web.time, "sleep"),
         ):
             result = web.reconcile("+12025550123", "Synthetic", pair)
         self.assertIn("Do not retry", result["status"])
+
+    def test_slow_sync_reopens_once_and_never_resends(self):
+        pair = {
+            "refreshing": True,
+            "states": ["pending", "delivered"],
+            "thread": "/web/u/0/conversations/demo",
+            "expectedId": "original",
+        }
+        verified = {"reconciled": True, "states": ["delivered"]}
+        replies = (
+            [{"waiting": True}] * 19
+            + [{"states": ["pending"]}] * 12
+            + [pair, RuntimeError("loading"), {"waiting": True}, {"reopened": True}]
+            + [{"waiting": True}] * 13
+            + [verified] * 3
+        )
+        with (
+            patch.object(web, "call", side_effect=replies) as call,
+            patch.object(web.time, "sleep"),
+        ):
+            self.assertEqual(
+                web.verify_delivery("+12025550123", "Synthetic", 0, float("inf")),
+                verified,
+            )
+        self.assertTrue(all(c.args == ("verify",) for c in call.call_args_list))
+        self.assertEqual(
+            sum(bool(c.kwargs.get("allowReopen")) for c in call.call_args_list), 1
+        )
+
+    def test_deadline_returns_pending_without_resending(self):
+        pending = {"states": ["pending"], "status": "Pending"}
+        with (
+            patch.object(web, "call", return_value=pending) as call,
+            patch.object(web.time, "sleep"),
+            patch.object(web.time, "monotonic", side_effect=[1, 2]),
+        ):
+            self.assertEqual(
+                web.verify_delivery("+12025550123", "Synthetic", 0, 2), pending
+            )
+        self.assertEqual(call.call_count, 1)
+
+    def test_disconnect_retains_confirmed_delivery_and_warning(self):
+        pair = {
+            "expectedId": "example",
+            "thread": "/web/conversations/demo",
+            "states": ["pending", "delivered"],
+        }
+        with (
+            patch.object(web, "call", return_value={"disconnected": True}) as call,
+            patch.object(web.time, "sleep"),
+        ):
+            result = web.reconcile("+12025550123", "Synthetic", pair)
+        self.assertTrue(result["connectionLost"])
+        self.assertEqual(result["states"], pair["states"])
+        self.assertIn("Do not retry", result["status"])
+        self.assertEqual(call.call_count, 1)
